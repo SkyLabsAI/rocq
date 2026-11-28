@@ -657,6 +657,15 @@ Settings
    the instance unresolved.  Only the :cmd:`Fail` command does, so that tests
    can check it.  The default is unbounded.
 
+.. opt:: Typeclasses Warn Depth @natural
+
+   This :term:`option` emits the warning ``typeclasses-deep-search`` for each
+   typeclass resolution whose deepest branch, successful or not, needs more
+   than :n:`@natural` nested instances, reporting that depth.  It counts
+   like :opt:`Typeclasses Fatal Depth`, introductions excluded, to help
+   choose its value.
+   The default is unbounded, which disables the warning.
+
 .. flag:: Typeclasses Debug
 
    Controls whether typeclass resolution steps are shown during search.  Setting this :term:`flag`
