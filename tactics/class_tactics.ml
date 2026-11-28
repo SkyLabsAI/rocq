@@ -43,6 +43,16 @@ let { Goptions.get = get_typeclasses_depth } =
 let set_typeclasses_depth =
   Goptions.set_int_option_value typeclasses_depth_opt_name
 
+(** When set to [Some n], a resolution branch that needs more than [n] nested
+    instances aborts the command with an error that nothing catches, instead
+    of failing that branch and backtracking like [Typeclasses Depth]. Meant
+    to catch looping instances. *)
+let { Goptions.get = get_typeclasses_fatal_depth } =
+  Goptions.declare_intopt_option_and_ref
+    ~key:["Typeclasses";"Fatal";"Depth"]
+    ~value:None
+    ()
+
 (** When this flag is enabled, the resolution of type classes tries to avoid
     useless introductions. This is no longer useful since we have eta, but is
     here for compatibility purposes. Another compatibility issues is that the
@@ -516,6 +526,8 @@ module Search = struct
       search_cut : hints_path;
       search_hints : hint_db;
       search_best_effort : bool;
+      search_fatal : int option;
+      (** [Typeclasses Fatal Depth], read once per resolution. *)
       }
 
   (** Local hints *)
@@ -539,14 +551,15 @@ module Search = struct
       let hints = make_hints env sigma mst only_classes in
       autogoal_cache := (cwd, only_classes, sign, modes, hints, qvars); hints
 
-  let make_autogoal env sigma mst only_classes dep cut best_effort i =
+  let make_autogoal env sigma mst only_classes dep cut best_effort fatal i =
     let hints = make_autogoal_hints env sigma only_classes mst in
     { search_hints = hints;
       search_depth = [i];
       search_dep = dep;
       search_only_classes = only_classes;
       search_cut = cut;
-      search_best_effort = best_effort }
+      search_best_effort = best_effort;
+      search_fatal = fatal }
 
   (** In the proof engine failures are represented as exceptions *)
   exception ReachedLimit
@@ -812,7 +825,8 @@ module Search = struct
             search_only_classes = info.search_only_classes;
             search_hints = hints';
             search_cut = derivs;
-            search_best_effort = info.search_best_effort }
+            search_best_effort = info.search_best_effort;
+            search_fatal = info.search_fatal }
         in kont info' end
       in
       let rec result (shelf, ()) i k =
@@ -940,34 +954,60 @@ module Search = struct
   let intro info kont =
     Tactics.intro <*> intro_tac info kont
 
-  let rec search_tac hints limit depth =
+  (** The error for [Typeclasses Fatal Depth]. It is raised, not returned
+      with [tclZERO]: as a critical error, no handler of the search or of
+      its callers catches it, so nothing backtracks past it. *)
+  let depth_exceeded fatal body =
+    CErrors.CriticalError
+      (str "Typeclass resolution exceeded Typeclasses Fatal Depth " ++
+       int fatal ++ str "; this is likely a loop between instances." ++ fnl () ++
+       body)
+
+  (** [depth] counts every level, as [Typeclasses Depth] does. [hdepth]
+      counts only hint applications, for [Typeclasses Fatal Depth]: a goal
+      admits only finitely many introductions, so they cannot loop. *)
+  let rec search_tac hints limit depth hdepth =
     let kont info =
       Proofview.numgoals >>= fun i ->
       let () = ppdebug 1 (fun () ->
           str "calling eauto recursively at depth " ++ int (succ depth) ++
           str " on " ++ int i ++ str " subgoals")
       in
-      search_tac hints limit (succ depth) info
+      search_tac hints limit (succ depth) (succ hdepth) info
     in
     fun info ->
+    match info.search_fatal with
+    | Some fatal when hdepth > fatal ->
+      Proofview.Goal.enter begin fun gl ->
+        let sigma = Proofview.Goal.sigma gl in
+        raise (depth_exceeded fatal
+                 (hov 2 (str "Goal at " ++ pr_depth info.search_depth ++ str ":" ++
+                         spc () ++ pr_ev sigma (Proofview.Goal.goal gl)) ++ fnl () ++
+                  str "Set Typeclasses Debug to see the steps leading to it."))
+      end
+    | _ ->
     if Int.equal depth (succ limit) then
       let info = Exninfo.reify () in
       Proofview.tclZERO ~info ReachedLimit
     else
       Proofview.tclOR (hints_tac hints info kont)
-                      (fun e -> Proofview.tclOR (intro info kont)
+                      (fun e ->
+                        (* After an intro, the same number of hints applied. *)
+                        let kont info = search_tac hints limit (succ depth) hdepth info in
+                        Proofview.tclOR (intro info kont)
                       (fun e' -> let (e, info) = merge_exceptions e e' in
                               Proofview.tclZERO ~info e))
 
   let search_tac mst only_classes best_effort dep hints depth =
+    let fatal = get_typeclasses_fatal_depth () in
     let tac gls i =
       Proofview.Goal.enter begin fun gl ->
         let env = Proofview.Goal.env gl in
         let sigma = Proofview.Goal.sigma gl in
         let i = succ i in
         let dep = dep || Proofview.unifiable sigma (Proofview.Goal.goal gl) gls in
-        let info = make_autogoal env sigma mst only_classes dep (cut_of_hints hints) best_effort i in
-        search_tac hints depth 1 info
+        let info = make_autogoal env sigma mst only_classes dep (cut_of_hints hints) best_effort fatal i in
+        search_tac hints depth 1 1 info
       end
     in
       Proofview.Unsafe.tclGETGOALS >>= fun gls ->

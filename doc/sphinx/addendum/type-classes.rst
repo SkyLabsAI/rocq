@@ -640,6 +640,22 @@ Settings
 
    This :term:`option` sets the maximum proof search depth.  The default is unbounded.
    :cmd:`Typeclasses eauto` is another way to set this option.
+   Reaching the limit fails only the current branch: proof search
+   backtracks and tries other instances.
+
+.. opt:: Typeclasses Fatal Depth @natural
+
+   This :term:`option` makes typeclass resolution stop with an error as soon
+   as a branch of the search needs more than :n:`@natural` nested instances,
+   instead of backtracking to other instances as with
+   :opt:`Typeclasses Depth`.  Unlike :opt:`Typeclasses Depth`, it does not
+   count introductions of hypotheses, which cannot loop.  The error shows the
+   goal at which the limit was reached; :flag:`Typeclasses Debug` shows the
+   steps leading to it.  The error stops the whole command: neither the
+   search nor tactics such as :tacn:`try`, :tacn:`first` or :tacn:`||`, nor
+   plugins, catch it, and implicit resolution reports it instead of leaving
+   the instance unresolved.  Only the :cmd:`Fail` command does, so that tests
+   can check it.  The default is unbounded.
 
 .. flag:: Typeclasses Debug
 
