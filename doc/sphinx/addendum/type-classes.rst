@@ -649,9 +649,9 @@ Settings
    as a branch of the search needs more than :n:`@natural` nested instances,
    instead of backtracking to other instances as with
    :opt:`Typeclasses Depth`.  Unlike :opt:`Typeclasses Depth`, it does not
-   count introductions of hypotheses, which cannot loop.  The error shows the
-   goal at which the limit was reached; :flag:`Typeclasses Debug` shows the
-   steps leading to it.  The error stops the whole command: neither the
+   count introductions of hypotheses, which cannot loop.  The error lists the
+   goals on the offending branch and the instances that produced them, which
+   usually exposes a loop between instances.  The error stops the whole command: neither the
    search nor tactics such as :tacn:`try`, :tacn:`first` or :tacn:`||`, nor
    plugins, catch it, and implicit resolution reports it instead of leaving
    the instance unresolved.  Only the :cmd:`Fail` command does, so that tests

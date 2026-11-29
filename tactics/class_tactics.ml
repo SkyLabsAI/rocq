@@ -519,6 +519,14 @@ type solver = { solver :
 }
 
 module Search = struct
+  (** A step of the trace for [Typeclasses Fatal Depth], printed lazily. *)
+  type trace_step =
+    | TraceHint of (unit -> Pp.t)
+    (** A goal reached by applying a hint, or the root goal: a level that
+        counts towards the limit. *)
+    | TraceIntro of (unit -> Pp.t)
+    (** A goal reached by an introduction, which does not count. *)
+
   type autoinfo =
     { search_depth : int list;
       search_dep : bool;
@@ -528,6 +536,10 @@ module Search = struct
       search_best_effort : bool;
       search_fatal : int option;
       (** [Typeclasses Fatal Depth], read once per resolution. *)
+      search_trace : trace_step list;
+      (** The goals on the path to this one, innermost first, printed only
+          when [search_fatal] fires. Left empty when [search_fatal] is
+          [None], so that the normal search allocates nothing for it. *)
       }
 
   (** Local hints *)
@@ -551,7 +563,11 @@ module Search = struct
       let hints = make_hints env sigma mst only_classes in
       autogoal_cache := (cwd, only_classes, sign, modes, hints, qvars); hints
 
-  let make_autogoal env sigma mst only_classes dep cut best_effort fatal i =
+  let make_autogoal env sigma mst only_classes dep cut best_effort fatal i gl =
+    let trace = match fatal with
+      | None -> []
+      | Some _ -> [TraceHint (fun () -> pr_ev sigma gl)]
+    in
     let hints = make_autogoal_hints env sigma only_classes mst in
     { search_hints = hints;
       search_depth = [i];
@@ -559,7 +575,8 @@ module Search = struct
       search_only_classes = only_classes;
       search_cut = cut;
       search_best_effort = best_effort;
-      search_fatal = fatal }
+      search_fatal = fatal;
+      search_trace = trace }
 
   (** In the proof engine failures are represented as exceptions *)
   exception ReachedLimit
@@ -819,14 +836,24 @@ module Search = struct
           else info.search_hints
         in
         let dep' = info.search_dep || Proofview.unifiable sigma' (Goal.goal gl') gls in
+        let depth' = succ j :: i :: info.search_depth in
+        let trace' = match info.search_fatal with
+          | None -> []
+          | Some _ ->
+            let ev' = Proofview.Goal.goal gl' in
+            TraceHint (fun () -> pr_ev sigma' ev' ++
+                       spc () ++ str "(from " ++ Lazy.force pp ++ str ")")
+            :: info.search_trace
+        in
         let info' =
-          { search_depth = succ j :: i :: info.search_depth;
+          { search_depth = depth';
             search_dep = dep';
             search_only_classes = info.search_only_classes;
             search_hints = hints';
             search_cut = derivs;
             search_best_effort = info.search_best_effort;
-            search_fatal = info.search_fatal }
+            search_fatal = info.search_fatal;
+            search_trace = trace' }
         in kont info' end
       in
       let rec result (shelf, ()) i k =
@@ -944,15 +971,44 @@ module Search = struct
     let ldb =
       make_resolve_hyp env sigma (Hint_db.transparent_state info.search_hints)
                        info.search_only_classes decl info.search_hints in
+    (* An intro is a step of the search too: record it, under its level. *)
+    let trace = match info.search_fatal with
+      | None -> []
+      | Some _ ->
+        let ev = Goal.goal gl in
+        TraceIntro (fun () -> pr_ev sigma ev) :: info.search_trace
+    in
     let info' =
       { info with search_hints = ldb;
-        search_depth = 1 :: 1 :: info.search_depth }
+        search_depth = 1 :: 1 :: info.search_depth;
+        search_trace = trace }
     in
     kont info'
     end
 
   let intro info kont =
     Tactics.intro <*> intro_tac info kont
+
+  (** Show the first [head] and last [tail] steps of a long trace. Levels
+      are numbered from the root (level 1); introductions are shown under
+      the level they belong to, without a number of their own. *)
+  let pr_trace trace =
+    let head = 10 and tail = 30 in
+    let rec number lvl = function
+      | [] -> []
+      | TraceHint f :: l ->
+        hov 2 (str "level " ++ int lvl ++ str ": " ++ f ()) :: number (lvl + 1) l
+      | TraceIntro f :: l ->
+        hov 2 (str "  after intro: " ++ f ()) :: number lvl l
+    in
+    let lines = number 1 (List.rev trace) in
+    let n = List.length lines in
+    let pr l = prlist_with_sep fnl (fun x -> x) l in
+    if n <= head + tail then v 0 (pr lines)
+    else
+      v 0 (pr (CList.firstn head lines) ++ fnl () ++
+           str "... (" ++ int (n - head - tail) ++ str " steps elided) ..." ++
+           fnl () ++ pr (CList.skipn (n - tail) lines))
 
   (** The error for [Typeclasses Fatal Depth]. It is raised, not returned
       with [tclZERO]: as a critical error, no handler of the search or of
@@ -978,13 +1034,10 @@ module Search = struct
     fun info ->
     match info.search_fatal with
     | Some fatal when hdepth > fatal ->
-      Proofview.Goal.enter begin fun gl ->
-        let sigma = Proofview.Goal.sigma gl in
-        raise (depth_exceeded fatal
-                 (hov 2 (str "Goal at " ++ pr_depth info.search_depth ++ str ":" ++
-                         spc () ++ pr_ev sigma (Proofview.Goal.goal gl)) ++ fnl () ++
-                  str "Set Typeclasses Debug to see the steps leading to it."))
-      end
+      raise (depth_exceeded fatal
+               (str "Goals on the failing branch, outermost first:" ++ fnl () ++
+                pr_trace info.search_trace ++ fnl () ++
+                str "If this depth is expected, raise Typeclasses Fatal Depth."))
     | _ ->
     if Int.equal depth (succ limit) then
       let info = Exninfo.reify () in
@@ -1005,8 +1058,9 @@ module Search = struct
         let env = Proofview.Goal.env gl in
         let sigma = Proofview.Goal.sigma gl in
         let i = succ i in
-        let dep = dep || Proofview.unifiable sigma (Proofview.Goal.goal gl) gls in
-        let info = make_autogoal env sigma mst only_classes dep (cut_of_hints hints) best_effort fatal i in
+        let ev = Proofview.Goal.goal gl in
+        let dep = dep || Proofview.unifiable sigma ev gls in
+        let info = make_autogoal env sigma mst only_classes dep (cut_of_hints hints) best_effort fatal i ev in
         search_tac hints depth 1 1 info
       end
     in
