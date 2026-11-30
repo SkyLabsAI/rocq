@@ -108,3 +108,7 @@ rocq c -q Empty.v > loadpaths.legacy
 grep -q "Corelib" loadpaths.legacy
 grep -q "user-contrib" loadpaths.legacy
 grep -q "Ltac2" loadpaths.legacy
+
+# Corelib's package load path must remain implicit, like its regular load path.
+echo 'Require Import ssreflect.' > Empty.v
+rocq c -q -native-compiler no -boot -package rocq-core Empty.v
