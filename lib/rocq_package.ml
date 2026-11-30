@@ -12,6 +12,7 @@ type t = {
   name : string;
   dir : string;
   logpath : string;
+  implicit : bool;
 }
 
 let core_package = "rocq-core"
@@ -36,7 +37,8 @@ let resolve : string list -> t list = fun ps ->
       let logpath = Fl_metascanner.lookup "rocqpath" [] p.package_defs in
       let dir = Filename.concat (p.Fl_package_base.package_dir) "rocq.d" in
       let name = p.Fl_package_base.package_name in
-      Some {name; dir; logpath}
+      let implicit = String.equal name core_package in
+      Some {name; dir; logpath; implicit}
     with Not_found -> None
   in
   List.filter_map query ps

@@ -357,7 +357,10 @@ let add_include st (rc, r, ln) =
 
 let add_packages st ~boot ps =
   let add_package p =
-    Loadpath.add_q_include st p.Rocq_package.dir p.Rocq_package.logpath
+    if p.Rocq_package.implicit then
+      Loadpath.add_r_include st p.dir p.logpath
+    else
+      Loadpath.add_q_include st p.dir p.logpath
   in
   List.iter add_package (Rocq_package.resolve_for_rocq ~boot ps)
 

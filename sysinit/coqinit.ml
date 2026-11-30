@@ -100,7 +100,7 @@ let to_vo_path (x:Coqargs.vo_path) : Loadpath.vo_path = {
 (* NB implicit means -R vs -Q,
    installed means explicitly added path (for warning about ambiguous requires) *)
 let package_vo_path (x:Rocq_package.t) : Loadpath.vo_path = {
-  implicit = false;
+  implicit = x.implicit;
   unix_path = x.dir;
   coq_path = Libnames.dirpath_of_string x.logpath;
   recursive = true;
