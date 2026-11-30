@@ -155,8 +155,8 @@ module Context = struct
           ]
 
   (* args are for coqdep *)
-  let build_dep_info ~coqdep_args dir_info =
-    Dep_info.make ~args:coqdep_args ~dir_info
+  let build_dep_info ~coqdep_args dir_infos =
+    Dep_info.make ~args:coqdep_args ~dir_infos
 
   let make ~root_lvl ~theory ~user_flags ~boot ~rule ~async:(_) ~dir_info ~split =
 
@@ -177,7 +177,15 @@ module Context = struct
 
     (* coqdep and dep info *)
     let coqdep_args = flags.loadpath in
-    let dep_info = build_dep_info ~coqdep_args dir_info in
+    let dir_infos =
+      match boot with
+      | Boot_type.Regular { corelib; _ } ->
+        [ dir_info
+        ; Dir_info.scan ~prefix:[] (Path.to_string corelib.directory)
+        ]
+      | Corelib | NoInit -> [dir_info]
+    in
+    let dep_info = build_dep_info ~coqdep_args dir_infos in
 
     { theory; flags; rule; boot; dep_info; worker_deps; root_lvl }
 
@@ -209,14 +217,20 @@ let module_rule ~(cctx : Context.t) coq_module =
   (* retrieve deps *)
   let vfile = Coq_module.source coq_module in
   let vo_ext = ".vo" in
-  let vfile_deps = Dep_info.lookup ~dep_info:cctx.dep_info vfile in
-  let vfile_deps, vfile_packages =
-    let open Coqdeplib.Dep_info in
-    List.partition (function Dep.Ml _ -> false | Dep.Require _ | Dep.Other _ -> true) vfile_deps
-  in
-  let vfile_deps = List.map (path_of_dep ~vo_ext) vfile_deps in
+  let vfile_deps = Dep_info.transitive ~dep_info:cctx.dep_info vfile in
   (* handle -noinit, inject prelude.vo if needed *)
   let boot_flags, boot_deps = boot_module_setup ~cctx coq_module in
+  let boot_transitive_deps =
+    List.concat_map (fun vofile ->
+        let vfile = Path.replace_ext ~ext:".v" vofile in
+        Dep_info.transitive ~dep_info:cctx.dep_info vfile) boot_deps
+  in
+  let vfile_deps, vfile_packages =
+    let open Coqdeplib.Dep_info in
+    List.partition (function Dep.Ml _ -> false | Dep.Require _ | Dep.Other _ -> true)
+      (vfile_deps @ boot_transitive_deps)
+  in
+  let vfile_deps = List.map (path_of_dep ~vo_ext) vfile_deps in
   let coqc_flags = cctx.flags.loadpath @ cctx.flags.user @ cctx.flags.common @ cctx.flags.native_coqc in
   let vfile_deps, flags = boot_deps @ vfile_deps, boot_flags @ coqc_flags in
   let vfile_base = Path.basename vfile in

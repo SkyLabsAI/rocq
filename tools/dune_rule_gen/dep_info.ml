@@ -5,6 +5,7 @@
 
 module CD = Coqdeplib
 module Dep_map = Map.Make(Path)
+module String_set = Set.Make(String)
 
 type t = CD.Dep_info.Dep.t list Dep_map.t
 
@@ -23,7 +24,7 @@ let coqdep_register_file vAccu file =
   CD.Common.treat_file_command_line vAccu (Path.to_string file)
 
 (* From dir info + context *)
-let make ~args ~(dir_info : _ Dir_info.t) =
+let make ~args ~dir_infos =
   let args = "-dyndep" :: "opt" :: List.map Arg.to_string args in
   if debug_coqdep then Format.eprintf "coqdep: %s@\n%!" (String.concat " " args);
   let args = Coqdeplib.Args.parse (Coqdeplib.Args.make ()) args in
@@ -33,9 +34,11 @@ let make ~args ~(dir_info : _ Dir_info.t) =
   (* we always use -boot *)
   assert (rocqenv = Boot);
   let st =
-    Dir_info.fold dir_info ~init:st ~f:(fun ~prefix:_ vAccu files ->
-        let files = List.map Coq_module.source files in
-        List.fold_left coqdep_register_file vAccu files) in
+    List.fold_left (fun st dir_info ->
+        Dir_info.fold dir_info ~init:st ~f:(fun ~prefix:_ vAccu files ->
+            let files = List.map Coq_module.source files in
+            List.fold_left coqdep_register_file vAccu files))
+      st dir_infos in
   CD.Common.compute_deps st |> from_list
 
 let lookup ~dep_info file =
@@ -56,3 +59,30 @@ let lookup ~dep_info x =
         Format.eprintf "@[dep: %a@\n%!@]" Path.pp x
       end;
     raise Not_found
+
+let transitive ~dep_info file =
+  let module Dep = CD.Dep_info.Dep in
+  let key = function
+    | Dep.Require dep -> "require:" ^ dep
+    | Dep.Ml dep -> "ml:" ^ dep
+    | Dep.Other dep -> "other:" ^ dep
+  in
+  let rec visit_file seen deps file =
+    let direct =
+      try lookup ~dep_info file with
+      | Not_found -> []
+    in
+    List.fold_left visit_dep (seen, deps) direct
+  and visit_dep (seen, deps) dep =
+    let key = key dep in
+    if String_set.mem key seen then seen, deps
+    else
+      let seen = String_set.add key seen in
+      let deps = dep :: deps in
+      match dep with
+      | Dep.Require file ->
+        visit_file seen deps (Path.make (file ^ ".v"))
+      | Dep.Ml _ | Dep.Other _ -> seen, deps
+  in
+  let _, deps = visit_file String_set.empty [] file in
+  List.rev deps

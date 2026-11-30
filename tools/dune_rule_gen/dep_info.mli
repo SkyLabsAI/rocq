@@ -5,9 +5,13 @@
 
 type t
 
-(** [make ~cctx:args ~base_dir ~dir_info] compute dependency
-   information for Coq modules in [dir_info] *)
-val make : args:Arg.t list -> dir_info:Coq_module.t Dir_info.t -> t
+(** [make ~args ~dir_infos] computes dependency information for the Coq
+    modules in [dir_infos]. *)
+val make : args:Arg.t list -> dir_infos:Coq_module.t Dir_info.t list -> t
 
-(** [lookup di filename] return deps of filename *)
+(** [lookup di filename] return the direct dependencies of [filename]. *)
 val lookup : dep_info:t -> Path.t -> Coqdeplib.Dep_info.Dep.t list
+
+(** [transitive di filename] returns all dependencies needed to load the direct
+    dependencies of [filename]. *)
+val transitive : dep_info:t -> Path.t -> Coqdeplib.Dep_info.Dep.t list
