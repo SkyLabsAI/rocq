@@ -1,0 +1,17 @@
+File "./output/Typeclasses_fatal_depth_trace.v", line 5, characters 0-29:
+The command has indeed failed with message:
+Typeclass resolution exceeded Typeclasses Fatal Depth 6; this is likely a loop between instances.
+Goals on the failing branch, outermost first:
+level 1: (P 0)
+level 2: (nat -> P 1) (from simple apply P_forall)
+  after intro: (P 1)
+level 3: (nat -> P 2) (from simple apply P_forall)
+  after intro: (P 2)
+level 4: (nat -> P 3) (from simple apply P_forall)
+  after intro: (P 3)
+level 5: (nat -> P 4) (from simple apply P_forall)
+  after intro: (P 4)
+level 6: (nat -> P 5) (from simple apply P_forall)
+  after intro: (P 5)
+level 7: (nat -> P 6) (from simple apply P_forall)
+If this depth is expected, raise Typeclasses Fatal Depth.

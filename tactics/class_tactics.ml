@@ -43,6 +43,32 @@ let { Goptions.get = get_typeclasses_depth } =
 let set_typeclasses_depth =
   Goptions.set_int_option_value typeclasses_depth_opt_name
 
+(** When set to [Some n], a resolution branch that needs more than [n] nested
+    instances aborts the command with an error that nothing catches, instead
+    of failing that branch and backtracking like [Typeclasses Depth]. Meant
+    to catch looping instances. *)
+let { Goptions.get = get_typeclasses_fatal_depth } =
+  Goptions.declare_intopt_option_and_ref
+    ~key:["Typeclasses";"Fatal";"Depth"]
+    ~value:None
+    ()
+
+(** When set to [Some n], warn about each resolution whose deepest branch
+    goes deeper than [n], reporting its depth. Meant to measure how deep
+    searches get, e.g. to choose [Typeclasses Fatal Depth]. *)
+let { Goptions.get = get_typeclasses_warn_depth } =
+  Goptions.declare_intopt_option_and_ref
+    ~key:["Typeclasses";"Warn";"Depth"]
+    ~value:None
+    ()
+
+let warn_deep_search =
+  CWarnings.create ~name:"typeclasses-deep-search"
+    ~category:CWarnings.CoreCategories.automation
+    (fun (depth, n) ->
+       strbrk "Typeclass resolution reached depth " ++ int depth ++
+       strbrk " (Typeclasses Warn Depth is " ++ int n ++ str ").")
+
 (** When this flag is enabled, the resolution of type classes tries to avoid
     useless introductions. This is no longer useful since we have eta, but is
     here for compatibility purposes. Another compatibility issues is that the
@@ -509,6 +535,14 @@ type solver = { solver :
 }
 
 module Search = struct
+  (** A step of the trace for [Typeclasses Fatal Depth], printed lazily. *)
+  type trace_step =
+    | TraceHint of (unit -> Pp.t)
+    (** A goal reached by applying a hint, or the root goal: a level that
+        counts towards the limit. *)
+    | TraceIntro of (unit -> Pp.t)
+    (** A goal reached by an introduction, which does not count. *)
+
   type autoinfo =
     { search_depth : int list;
       search_dep : bool;
@@ -516,6 +550,12 @@ module Search = struct
       search_cut : hints_path;
       search_hints : hint_db;
       search_best_effort : bool;
+      search_fatal : int option;
+      (** [Typeclasses Fatal Depth], read once per resolution. *)
+      search_trace : trace_step list;
+      (** The goals on the path to this one, innermost first, printed only
+          when [search_fatal] fires. Left empty when [search_fatal] is
+          [None], so that the normal search allocates nothing for it. *)
       }
 
   (** Local hints *)
@@ -539,14 +579,20 @@ module Search = struct
       let hints = make_hints env sigma mst only_classes in
       autogoal_cache := (cwd, only_classes, sign, modes, hints, qvars); hints
 
-  let make_autogoal env sigma mst only_classes dep cut best_effort i =
+  let make_autogoal env sigma mst only_classes dep cut best_effort fatal i gl =
+    let trace = match fatal with
+      | None -> []
+      | Some _ -> [TraceHint (fun () -> pr_ev sigma gl)]
+    in
     let hints = make_autogoal_hints env sigma only_classes mst in
     { search_hints = hints;
       search_depth = [i];
       search_dep = dep;
       search_only_classes = only_classes;
       search_cut = cut;
-      search_best_effort = best_effort }
+      search_best_effort = best_effort;
+      search_fatal = fatal;
+      search_trace = trace }
 
   (** In the proof engine failures are represented as exceptions *)
   exception ReachedLimit
@@ -806,13 +852,24 @@ module Search = struct
           else info.search_hints
         in
         let dep' = info.search_dep || Proofview.unifiable sigma' (Goal.goal gl') gls in
+        let depth' = succ j :: i :: info.search_depth in
+        let trace' = match info.search_fatal with
+          | None -> []
+          | Some _ ->
+            let ev' = Proofview.Goal.goal gl' in
+            TraceHint (fun () -> pr_ev sigma' ev' ++
+                       spc () ++ str "(from " ++ Lazy.force pp ++ str ")")
+            :: info.search_trace
+        in
         let info' =
-          { search_depth = succ j :: i :: info.search_depth;
+          { search_depth = depth';
             search_dep = dep';
             search_only_classes = info.search_only_classes;
             search_hints = hints';
             search_cut = derivs;
-            search_best_effort = info.search_best_effort }
+            search_best_effort = info.search_best_effort;
+            search_fatal = info.search_fatal;
+            search_trace = trace' }
         in kont info' end
       in
       let rec result (shelf, ()) i k =
@@ -930,9 +987,17 @@ module Search = struct
     let ldb =
       make_resolve_hyp env sigma (Hint_db.transparent_state info.search_hints)
                        info.search_only_classes decl info.search_hints in
+    (* An intro is a step of the search too: record it, under its level. *)
+    let trace = match info.search_fatal with
+      | None -> []
+      | Some _ ->
+        let ev = Goal.goal gl in
+        TraceIntro (fun () -> pr_ev sigma ev) :: info.search_trace
+    in
     let info' =
       { info with search_hints = ldb;
-        search_depth = 1 :: 1 :: info.search_depth }
+        search_depth = 1 :: 1 :: info.search_depth;
+        search_trace = trace }
     in
     kont info'
     end
@@ -940,40 +1005,108 @@ module Search = struct
   let intro info kont =
     Tactics.intro <*> intro_tac info kont
 
-  let rec search_tac hints limit depth =
+  (** Show the first [head] and last [tail] steps of a long trace. Levels
+      are numbered from the root (level 1); introductions are shown under
+      the level they belong to, without a number of their own. *)
+  let pr_trace trace =
+    let head = 10 and tail = 30 in
+    let rec number lvl = function
+      | [] -> []
+      | TraceHint f :: l ->
+        hov 2 (str "level " ++ int lvl ++ str ": " ++ f ()) :: number (lvl + 1) l
+      | TraceIntro f :: l ->
+        hov 2 (str "  after intro: " ++ f ()) :: number lvl l
+    in
+    let lines = number 1 (List.rev trace) in
+    let n = List.length lines in
+    let pr l = prlist_with_sep fnl (fun x -> x) l in
+    if n <= head + tail then v 0 (pr lines)
+    else
+      v 0 (pr (CList.firstn head lines) ++ fnl () ++
+           str "... (" ++ int (n - head - tail) ++ str " steps elided) ..." ++
+           fnl () ++ pr (CList.skipn (n - tail) lines))
+
+  (** The error for [Typeclasses Fatal Depth]. It is raised, not returned
+      with [tclZERO]: as a critical error, no handler of the search or of
+      its callers catches it, so nothing backtracks past it. *)
+  let depth_exceeded fatal body =
+    CErrors.CriticalError
+      (str "Typeclass resolution exceeded Typeclasses Fatal Depth " ++
+       int fatal ++ str "; this is likely a loop between instances." ++ fnl () ++
+       body)
+
+  (** [depth] counts every level, as [Typeclasses Depth] does. [hdepth]
+      counts only hint applications, for [Typeclasses Fatal Depth]: a goal
+      admits only finitely many introductions, so they cannot loop.
+      [stats], when present, records the deepest [hdepth] reached. *)
+  let rec search_tac hints limit stats depth hdepth =
     let kont info =
       Proofview.numgoals >>= fun i ->
       let () = ppdebug 1 (fun () ->
           str "calling eauto recursively at depth " ++ int (succ depth) ++
           str " on " ++ int i ++ str " subgoals")
       in
-      search_tac hints limit (succ depth) info
+      search_tac hints limit stats (succ depth) (succ hdepth) info
     in
     fun info ->
+    let () = match stats with
+      | Some r when hdepth > !r -> r := hdepth
+      | _ -> ()
+    in
+    match info.search_fatal with
+    | Some fatal when hdepth > fatal ->
+      raise (depth_exceeded fatal
+               (str "Goals on the failing branch, outermost first:" ++ fnl () ++
+                pr_trace info.search_trace ++ fnl () ++
+                str "If this depth is expected, raise Typeclasses Fatal Depth."))
+    | _ ->
     if Int.equal depth (succ limit) then
       let info = Exninfo.reify () in
       Proofview.tclZERO ~info ReachedLimit
     else
       Proofview.tclOR (hints_tac hints info kont)
-                      (fun e -> Proofview.tclOR (intro info kont)
+                      (fun e ->
+                        (* After an intro, the same number of hints applied. *)
+                        let kont info = search_tac hints limit stats (succ depth) hdepth info in
+                        Proofview.tclOR (intro info kont)
                       (fun e' -> let (e, info) = merge_exceptions e e' in
                               Proofview.tclZERO ~info e))
 
   let search_tac mst only_classes best_effort dep hints depth =
+    let fatal = get_typeclasses_fatal_depth () in
+    let warn = get_typeclasses_warn_depth () in
+    let stats = Option.map (fun _ -> ref 0) warn in
     let tac gls i =
       Proofview.Goal.enter begin fun gl ->
         let env = Proofview.Goal.env gl in
         let sigma = Proofview.Goal.sigma gl in
         let i = succ i in
-        let dep = dep || Proofview.unifiable sigma (Proofview.Goal.goal gl) gls in
-        let info = make_autogoal env sigma mst only_classes dep (cut_of_hints hints) best_effort i in
-        search_tac hints depth 1 info
+        let ev = Proofview.Goal.goal gl in
+        let dep = dep || Proofview.unifiable sigma ev gls in
+        let info = make_autogoal env sigma mst only_classes dep (cut_of_hints hints) best_effort fatal i ev in
+        search_tac hints depth stats 1 1 info
       end
     in
+    let search =
       Proofview.Unsafe.tclGETGOALS >>= fun gls ->
       let gls = CList.map Proofview.drop_state gls in
       let j = List.length gls in
       search_fixpoint ~best_effort ~allow_out_of_order:true (List.init j (fun i -> tac gls i))
+    in
+    match warn, stats with
+    | Some n, Some r ->
+      (* Report once, when the search first succeeds or fails. *)
+      let reported = ref false in
+      let report () =
+        if not !reported && !r > n then begin
+          reported := true;
+          warn_deep_search (!r, n)
+        end
+      in
+      Proofview.tclORELSE
+        (search >>= fun () -> report (); Proofview.tclUNIT ())
+        (fun (e, info) -> report (); Proofview.tclZERO ~info e)
+    | _ -> search
 
   let fix_iterative t =
     let rec aux depth =

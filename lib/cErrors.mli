@@ -90,6 +90,13 @@ val iprint_no_report : Exninfo.iexn -> Pp.t
  *)
 val noncritical : exn -> bool
 
+exception CriticalError of Pp.t
+(** An error for the user that [noncritical] rejects: handlers written as
+    above let it through, so it reaches the toplevel, which reports it like
+    a user error (not as an anomaly). Tactics such as [try] do not catch it;
+    the [Fail] command does, so tests can check it. Use
+    it only for errors that must stop the command, whatever its context. *)
+
 (** Register a printer for errors carrying additional information on
    exceptions. This method is fragile and should be considered
    deprecated *)
