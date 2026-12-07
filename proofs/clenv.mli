@@ -37,7 +37,8 @@ val clenv_value     : clausenv -> constr
 (** type of clenv (instantiated) *)
 val clenv_type      : clausenv -> types
 
-val mk_clenv_from : env -> evar_map -> EConstr.constr * EConstr.types -> clausenv
+(** [fresh] gives the metas of the clause. The default is {!Evarutil.new_meta}. *)
+val mk_clenv_from : ?fresh:(unit -> metavariable) -> env -> evar_map -> EConstr.constr * EConstr.types -> clausenv
 val mk_clenv_from_n : env -> evar_map -> int -> EConstr.constr * EConstr.types -> clausenv
 
 (** {6 linking of clenvs } *)

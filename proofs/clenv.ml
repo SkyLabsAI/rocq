@@ -223,7 +223,7 @@ let clenv_push_prod cl =
    [ccl] is [Meta n1=Meta n2]; if [n] is [Some 1], [lmetas] is [Meta n1]
    and [ccl] is [forall y, Meta n1=y -> y=Meta n1] *)
 
-let clenv_environments env sigma template bound t =
+let clenv_environments ~fresh env sigma template bound t =
   let open EConstr in
   let open Vars in
   let rec clrec templ sigma metam metas n t =
@@ -231,7 +231,7 @@ let clenv_environments env sigma template bound t =
       | (Some 0, _) -> (metam, sigma, List.rev metas, t)
       | (n, Cast (t,_,_)) -> clrec templ sigma metam metas n t
       | (n, Prod (na,t1,t2)) ->
-          let mv = new_meta () in
+          let mv = fresh () in
           let dep = not (noccurn sigma 1 t2) in
           let sigma, t1, templ, tmpl = match templ with
           | [] -> sigma, t1, templ, None
@@ -250,11 +250,11 @@ let clenv_environments env sigma template bound t =
   in
   clrec template sigma Meta.empty [] bound t
 
-let mk_clenv_from_env env sigma n (c,cty) =
+let mk_clenv_from_env ?(fresh=new_meta) env sigma n (c,cty) =
   let evd = sigma in
   let template = get_template env sigma c in
   let template_args = match template with Some (_, args) -> args | None -> [] in
-  let (metas, evd, args, concl) = clenv_environments env evd template_args n cty in
+  let (metas, evd, args, concl) = clenv_environments ~fresh env evd template_args n cty in
   let map (mv, _, _) = mkMeta mv in
   let templval = mkApp (c, Array.map_of_list map args) in
   let evd = match template with
@@ -271,7 +271,7 @@ let mk_clenv_from_env env sigma n (c,cty) =
     metas = List.map map args;
   }
 
-let mk_clenv_from env sigma c = mk_clenv_from_env env sigma None c
+let mk_clenv_from ?fresh env sigma c = mk_clenv_from_env ?fresh env sigma None c
 let mk_clenv_from_n env sigma n c = mk_clenv_from_env env sigma (Some n) c
 
 (******************************************************************)
