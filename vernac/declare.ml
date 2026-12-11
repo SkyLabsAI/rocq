@@ -116,6 +116,7 @@ sig
   val empty : t
   val make : Evd.side_effects -> t
   val concat : t -> t -> t
+  val used_by_terms : Constr.t list -> t -> bool
   val get : t -> Safe_typing.private_constants
   val obj : t -> (Evd.side_effect_role option * UState.named_universes_entry option) Cmap.t
 end =
@@ -145,6 +146,23 @@ let concat e1 e2 = {
   priv = Safe_typing.concat_private e1.priv e2.priv;
   data = Cmap.union (fun _ x y -> Some x) e1.data e2.data;
 }
+
+(* Whether the terms refer to one of the constants represented by these side
+   effects. *)
+let used_by_terms terms e =
+  let private_constants =
+    List.fold_left (fun set c -> Cset.add c set) Cset.empty
+      (Safe_typing.constants_of_private e.priv)
+  in
+  let exception Found in
+  let rec check term =
+    let () = match Constr.kind term with
+    | Const (c, _) when Cset.mem c private_constants -> raise Found
+    | _ -> ()
+    in
+    Constr.iter check term
+  in
+  try List.iter check terms; false with Found -> true
 
 let get e = e.priv
 let obj e = e.data
@@ -886,6 +904,7 @@ type proof_object =
       { deferred_proof : closed_proof_output Future.computation
       ; using : proof_using
       ; initial_proof_data : Proof.data
+      ; initial_sideff : SideEff.t
       ; feedback_id : Stateid.t
       ; initial_euctx : UState.t
       }
@@ -907,20 +926,51 @@ let process_proof ~info:Info.({ udecl; poly }) ?(is_telescope=false) = function
        in "Derive"). In the second case, the dependency in the
        previous entries requires to accumulate the universes from the
        previous definitions *)
-    let exported_effects = if List.exists not opaques then eff else SideEff.empty in
+    let exported_effects =
+      if List.exists not opaques then eff
+      else
+        let types = List.filter_map snd entries in
+        (* An opaque proof can keep its side effects private only when its
+           public type does not mention them.  Export the complete chain when
+           it does: certificates of later effects can depend on earlier ones. *)
+        if SideEff.used_by_terms types eff then eff else SideEff.empty
+    in
     exported_effects,
     snd (List.fold_left2_map (fun used_univs (body, typ) opaque ->
         let uctx, univs, used_univs, body =
           make_univs_immediate ~poly ?keep_body_ucst_separate ~opaque ~uctx ~udecl ~eff ~used_univs body typ in
         (used_univs, (definition_entry_core ~using ~univs ?types:typ body, uctx))) Univ.Level.Set.empty entries opaques)
-  | DeferredOpaqueProof { deferred_proof = bodies; using; initial_proof_data; feedback_id; initial_euctx } ->
+  | DeferredOpaqueProof {
+      deferred_proof = bodies;
+      using;
+      initial_proof_data;
+      initial_sideff;
+      feedback_id;
+      initial_euctx;
+    } ->
     let { Proof.poly; entry; sigma } = initial_proof_data in
+    let initial_goals = Proofview.initial_goals entry in
+    let initial_types =
+      List.map (fun (_, _, initial_typ) ->
+          Evarutil.nf_evars_universes sigma (EConstr.Unsafe.to_constr initial_typ))
+        initial_goals
+    in
+    let initial_effects =
+      SideEff.concat (SideEff.make (Evd.eval_side_effects sigma)) initial_sideff
+    in
+    let exported_effects =
+      (* As in the immediate case above, effects occurring in the type must
+         become public before the opaque constant is declared. *)
+      if SideEff.used_by_terms initial_types initial_effects
+      then initial_effects
+      else SideEff.empty
+    in
     (* Deferred multiple entries currently assume either a mutual
        Co/Fixpoint or no dependency (thus no "Derive"); to support
        "Derive"-like statements, we would need a combinator on futures
        that fold used universes *)
-    SideEff.empty,
-    future_map2_pair_list_distribute bodies (Proofview.initial_goals entry)
+    exported_effects,
+    future_map2_pair_list_distribute bodies initial_goals
         (fun body_typ_uctx (_, _, initial_typ) ->
            (* Testing if evar-closed? *)
            let initial_typ = Evarutil.nf_evars_universes sigma (EConstr.Unsafe.to_constr initial_typ) in
@@ -2227,10 +2277,17 @@ let close_proof ?warn_incomplete ~opaque ~keep_body_ucst_separate (proof : t) : 
   ; pinfo = proof.pinfo
   }) ()
 
-let close_future_proof ~feedback_id proof (fpl : closed_proof_output Future.computation) : Proof_object.t =
+let close_future_proof ~feedback_id proof
+    (fpl : closed_proof_output Future.computation) : Proof_object.t =
   { Proof_object.proof_object =
-      DeferredOpaqueProof { deferred_proof = fpl; using = proof.using; initial_proof_data = Proof.data proof.proof;
-                          feedback_id; initial_euctx = proof.initial_euctx }
+      DeferredOpaqueProof
+        { deferred_proof = fpl
+        ; using = proof.using
+        ; initial_proof_data = Proof.data proof.proof
+        ; initial_sideff = proof.sideff
+        ; feedback_id
+        ; initial_euctx = proof.initial_euctx
+        }
   ; pinfo = proof.pinfo
   }
 
@@ -2238,6 +2295,10 @@ let update_sigma_univs ugraph p =
   map ~f:(Proof.update_sigma_univs ugraph) p
 
 let by env tac pf =
+  let proof, eff = register_side_effects pf.proof in
+  let sideff = SideEff.concat eff pf.sideff in
+  let pf = { pf with proof; sideff } in
+  let env = Safe_typing.push_private_constants env (SideEff.get sideff) in
   let pf, safe = map_fold ~f:(Proof.solve env (Goal_select.select_nth 1) None tac) pf in
   let proof, eff = register_side_effects pf.proof in
   let sideff = SideEff.concat eff pf.sideff in
@@ -2310,7 +2371,10 @@ let finish_admitted ~pm ~pinfo ~sec_vars typs =
 
 let save_admitted ~pm ~proof =
   let iproof = get proof in
-  let Proof.{ entry; poly } = Proof.data iproof in
+  let Proof.{ entry; poly; sigma = proof_sigma } = Proof.data iproof in
+  let effects =
+    SideEff.concat (SideEff.make (Evd.eval_side_effects proof_sigma)) proof.sideff
+  in
   let typs = List.map pi3 (Proofview.initial_goals entry) in
   let sigma = Evd.from_ustate proof.initial_euctx in
   List.iter (check_type_evars_solved (Global.env()) sigma) typs;
@@ -2318,6 +2382,10 @@ let save_admitted ~pm ~proof =
   let sigma = Evd.minimize_universes ~poly sigma in
   let uctx = Evd.ustate sigma in
   let typs = List.map (fun typ -> (EConstr.to_constr sigma typ, uctx)) typs in
+  let () =
+    let types = List.map fst typs in
+    if SideEff.used_by_terms types effects then export_side_effects effects
+  in
   finish_admitted ~pm ~pinfo:proof.pinfo ~sec_vars typs
 
 (************************************************************************)
@@ -2413,8 +2481,8 @@ let save_regular ~(proof : t) ~opaque ~idopt =
 (***********************************************************************)
 let save_lemma_admitted_delayed ~pm ~proof =
   let { Proof_object.proof_object; pinfo } = proof in
-  (* Drop side-effects, they will not be used anyway *)
-  let _eff, entries = process_proof ~info:pinfo.info proof_object in
+  let eff, entries = process_proof ~info:pinfo.info proof_object in
+  let () = export_side_effects eff in
   let typs = List.map (function { proof_entry_type }, uctx -> Option.get proof_entry_type, uctx) entries in
   (* Note: an alternative would be to compute sec_vars of the partial
      proof as a Future computation, as in compute_proof_using_for_admitted *)
