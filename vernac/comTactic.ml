@@ -54,7 +54,6 @@ let use_end_tac ~with_end_tac end_tac =
   end
 
 let solve_core ~pstate n ~info ?(with_end_tac=CAst.make false) t =
-  let pstate = Declare.Internal.register_side_effects pstate in
   let pstate, status = Declare.Proof.map_fold_endline ~f:(fun etac p ->
       let with_end_tac = use_end_tac ~with_end_tac etac in
       let info = Option.append info (print_info_trace ()) in
