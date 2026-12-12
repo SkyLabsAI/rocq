@@ -14,6 +14,9 @@ open Pp
 
 exception Anomaly of string option * Pp.t (* System errors *)
 
+(* A user error that [noncritical] rejects, so that nothing catches it. *)
+exception CriticalError of Pp.t
+
 let _ =
   let pr = function
   | Anomaly (s, pp) -> Some ("\"Anomaly: " ^ string_of_ppcmds pp ^ "\"")
@@ -75,6 +78,8 @@ let print_anomaly askreport e =
 let handle_stack = ref []
 
 let register_handler h = handle_stack := h::!handle_stack
+
+let () = register_handler (function CriticalError msg -> Some msg | _ -> None)
 
 let is_handled e =
   let is_handled_by h = Option.has_some (h e) in
@@ -165,7 +170,7 @@ let _ = register_handler begin function
 let noncritical = function
   | Sys.Break | Out_of_memory | Stack_overflow
   | Assert_failure _ | Match_failure _ | Anomaly _
-  | Control.Timeout -> false
+  | Control.Timeout | CriticalError _ -> false
   | Invalid_argument "equal: functional value" -> false
   | _ -> not (Memprof_coq.is_interrupted ())
 [@@@ocaml.warning "+52"]
