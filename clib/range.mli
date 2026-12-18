@@ -34,6 +34,15 @@ val tl : 'a t -> 'a t
 
 val skipn : int -> 'a t -> 'a t
 
+val find_opt : ('a -> bool) -> 'a t -> 'a option
+(** [find_opt f l] is the first element of [l] satisfying [f], in the order of
+    the list, i.e. starting from the most recently consed element. It stops at
+    the first match. *)
+
+val find : ('a -> bool) -> 'a t -> 'a
+(** Same as {!find_opt} but raises [Not_found] when there is no such
+    element. *)
+
 (** {5 Indexing operations} *)
 
 val get : 'a t -> int -> 'a

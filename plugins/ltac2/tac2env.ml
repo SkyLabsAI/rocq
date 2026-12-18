@@ -295,25 +295,23 @@ type 'a or_glb_tacexpr =
 | GlbTacexpr of glb_tacexpr
 
 module Ist = struct
-  (* Bindings are searched from the most recent one. Identifiers are compared
+  (* Bindings are kept in a skewed list, the most recent one first, so that
+     the lookup of a de Bruijn index is logarithmic. Identifiers are compared
      physically first: the occurrences of a variable in one definition are
      shared. *)
-  type 'a t = Nil | Cons of Id.t * 'a * 'a t
-  let empty = Nil
-  let add id v m = Cons (id, v, m)
-  let rec find id = function
-    | Nil -> raise Not_found
-    | Cons (k, v, m) -> if k == id || Id.equal k id then v else find id m
-  let rec nth n = function
-    | Nil -> raise Not_found
-    | Cons (_, v, m) -> if Int.equal n 0 then v else nth (n - 1) m
-  let rec find_opt id = function
-    | Nil -> None
-    | Cons (k, v, m) -> if k == id || Id.equal k id then Some v else find_opt id m
-  let rec domain accu = function
-    | Nil -> accu
-    | Cons (k, _, m) -> domain (Id.Set.add k accu) m
-  let domain m = domain Id.Set.empty m
+  type 'a t = (Id.t * 'a) Range.t
+  let empty = Range.empty
+  let add id v m = Range.cons (id, v) m
+  let find id m =
+    snd (Range.find (fun (k, _) -> k == id || Id.equal k id) m)
+  let nth n m =
+    try snd (Range.get m n) with Invalid_argument _ -> raise Not_found
+  let find_opt id m =
+    match Range.find_opt (fun (k, _) -> k == id || Id.equal k id) m with
+    | Some (_, v) -> Some v
+    | None -> None
+  let domain m =
+    Range.fold_left (fun accu (k, _) -> Id.Set.add k accu) Id.Set.empty m
 end
 
 type environment = {
