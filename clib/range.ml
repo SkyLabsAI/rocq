@@ -105,22 +105,3 @@ let rec skipn n l =
   if n = 0 then l
   else if is_empty l then failwith "List.skipn"
   else skipn (pred n) (tl l)
-
-let rec tree_find_opt f = function
-| Leaf x -> if f x then Some x else None
-| Node (x, t1, t2) ->
-  if f x then Some x
-  else match tree_find_opt f t1 with
-  | Some _ as r -> r
-  | None -> tree_find_opt f t2
-
-let rec find_opt f = function
-| Nil -> None
-| Cons (_, t, l) ->
-  match tree_find_opt f t with
-  | Some _ as r -> r
-  | None -> find_opt f l
-
-let find f l = match find_opt f l with
-| Some x -> x
-| None -> raise Not_found
