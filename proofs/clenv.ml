@@ -226,13 +226,35 @@ let clenv_push_prod cl =
 let clenv_environments env sigma template bound t =
   let open EConstr in
   let open Vars in
-  let rec clrec templ sigma metam metas n t =
+  (* [subst] gives the values of the de Bruijn indices of [t]: a meta for a
+     product and the body for a local definition. The substitution is applied
+     one time to each part of the type, thus the cost is linear in the size of
+     the type. [occ] collects the metas that occur in the parts already
+     substituted. A product is dependent if and only if its meta occurs in a
+     subsequent part. *)
+  (* The occurrence check sees through defined evars, as [noccurn] does. *)
+  let rec metas_of sigma occ c = match EConstr.kind sigma c with
+    | Meta mv -> Metaset.add mv occ
+    | _ -> EConstr.fold sigma (metas_of sigma) occ c
+  in
+  let inst sigma subst occ c =
+    let c = if List.is_empty subst then c else substl subst c in
+    c, metas_of sigma occ c
+  in
+  let finish sigma metam metas occ subst t =
+    let t, occ = inst sigma subst occ t in
+    let map (mv, tmpl) = (mv, Metaset.mem mv occ, tmpl) in
+    (metam, sigma, List.rev_map map metas, t)
+  in
+  let rec clrec templ sigma metam metas occ subst n t =
     match n, EConstr.kind sigma t with
-      | (Some 0, _) -> (metam, sigma, List.rev metas, t)
-      | (n, Cast (t,_,_)) -> clrec templ sigma metam metas n t
+      | (Some 0, _) -> finish sigma metam metas occ subst t
+      | (n, Cast (t,_,ty)) ->
+          let _, occ = inst sigma subst occ ty in
+          clrec templ sigma metam metas occ subst n t
       | (n, Prod (na,t1,t2)) ->
           let mv = new_meta () in
-          let dep = not (noccurn sigma 1 t2) in
+          let t1, occ = inst sigma subst occ t1 in
           let sigma, t1, templ, tmpl = match templ with
           | [] -> sigma, t1, templ, None
           | None :: templ -> sigma, t1, templ, None
@@ -243,12 +265,17 @@ let clenv_environments env sigma template bound t =
             sigma, t1, templ, Some (decls, s)
           in
           let metam = Meta.meta_declare mv t1 ~name:na.binder_name metam in
-          let t2 = if dep then (subst1 (mkMeta mv) t2) else t2 in
-          clrec templ sigma metam ((mv, dep, tmpl) :: metas) (Option.map ((+) (-1)) n) t2
-      | (n, LetIn (na,b,_,t)) -> clrec templ sigma metam metas n (subst1 b t)
-      | (n, _) -> (metam, sigma, List.rev metas, t)
+          clrec templ sigma metam ((mv, tmpl) :: metas) occ (mkMeta mv :: subst) (Option.map ((+) (-1)) n) t2
+      | (n, LetIn (na,b,ty,t)) ->
+          let b, occ = inst sigma subst occ b in
+          let _, occ = inst sigma subst occ ty in
+          clrec templ sigma metam metas occ (b :: subst) n t
+      | (n, Rel i) when i <= List.length subst ->
+          (* The value is already substituted. *)
+          clrec templ sigma metam metas occ [] n (List.nth subst (i - 1))
+      | (n, _) -> finish sigma metam metas occ subst t
   in
-  clrec template sigma Meta.empty [] bound t
+  clrec template sigma Meta.empty [] Metaset.empty [] bound t
 
 let mk_clenv_from_env env sigma n (c,cty) =
   let evd = sigma in
