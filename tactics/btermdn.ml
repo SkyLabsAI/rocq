@@ -668,7 +668,9 @@ let constr_val_discr ~apx env sigma ts t : constr_res =
         | (Label _ | Nothing) as res -> Label(CaseLabel, PartialConstr res :: stack)
         | Everything -> Everything
       end
-    | Rel _ | Meta _ | LetIn _ | Fix _ | CoFix _
+    | LetIn _ -> Everything (* not ζ-neutral: the body can have any head *)
+    | Fix _ when Option.has_some apx -> Everything (* may ι-reduce *)
+    | Rel _ | Meta _ | Fix _ | CoFix _
     | Int _ | Float _ | String _ | Array _ -> Nothing
     in
     debug Pp.(fun () -> str "constr_val_discr.decomp output: " ++ pr_constr_res (Printer.pr_leconstr_env env sigma) out);
